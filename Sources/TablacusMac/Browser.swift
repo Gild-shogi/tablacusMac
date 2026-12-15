@@ -98,6 +98,7 @@ final class Tab: Identifiable {
     }
     // deinit から止めるため。DispatchSource 自体はスレッドセーフ
     @ObservationIgnored nonisolated(unsafe) private var watchers: [URL: DispatchSourceFileSystemObject] = [:]
+    @ObservationIgnored private var reloadPending = false
     var sortOrder = SortPreference.load() {
         didSet {
             SortPreference.save(sortOrder)
@@ -165,10 +166,23 @@ final class Tab: Identifiable {
             let descriptor = Darwin.open(folder.path, O_EVTONLY)
             guard descriptor >= 0 else { continue }
             let source = DispatchSource.makeFileSystemObjectSource(fileDescriptor: descriptor, eventMask: .write, queue: .main)
-            source.setEventHandler { [weak self] in MainActor.assumeIsolated { self?.reload() } }
+            source.setEventHandler { [weak self] in MainActor.assumeIsolated { self?.reloadAfterDrag() } }
             source.setCancelHandler { Darwin.close(descriptor) }
             source.resume()
             watchers[folder] = source
+        }
+    }
+
+    /// ドラッグ中に行が増減すると、SwiftUI の Table がドロップ先の判定で古い行番号を引いて落ちるため、ボタンを離すまで待つ
+    private func reloadAfterDrag() {
+        guard !reloadPending else { return }
+        guard NSEvent.pressedMouseButtons & 1 != 0 else { return reload() }
+        reloadPending = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+            MainActor.assumeIsolated {
+                self?.reloadPending = false
+                self?.reloadAfterDrag()
+            }
         }
     }
 
